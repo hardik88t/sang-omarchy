@@ -1,0 +1,678 @@
+import QtQuick
+import Quickshell
+import Quickshell.Io
+import qs.Commons
+import qs.Commons as Commons
+import qs.Ui
+
+// Sang in the bar. The icon is Sang's mark (lit when it runs, a globe on it
+// when Funnel has it on the internet) and, beside it, how many people are in.
+// A click opens the card: the three layers (server, tailnet, internet), the
+// password that covers all of it, who's in which room (and kicking someone
+// out), the switches every room follows, the library's folders, and restart.
+// There's no play or pause here: that belongs to the people watching.
+//
+// Everything is done by Sang's own `sang` command (bin/sang in the Sang
+// repo), the same one a terminal uses; commands run as argument lists,
+// never through a shell.
+BarWidget {
+  id: root
+  moduleName: "hardik88t.sang"
+  implicitWidth: button.implicitWidth
+  implicitHeight: button.implicitHeight
+
+  // ---- Settings (shell.json) ----
+  // command: where `sang` is; count: show the people count beside the icon.
+  readonly property string command: {
+    var c = settings ? settings.command : undefined
+    return typeof c === "string" && /^\/[\w.\/-]+$/.test(c) ? c : Quickshell.env("HOME") + "/.local/bin/sang"
+  }
+  readonly property bool showCount: !(settings && settings.count === false)
+
+  // ---- Theme ----
+  readonly property color cardText: Commons.Color.popups.text
+  readonly property color cardDim: Qt.darker(cardText, 1.6)
+  readonly property color accent: Commons.Color.accent
+  readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
+
+  // ---- What Sang says ----
+  property bool serverOn: false
+  property bool tailscaleOn: false
+  property bool tailnetOn: false
+  property bool funnel: false
+  property bool hasPassword: false
+  property int people: 0
+  property string shareUrl: ""
+  property var switches: ({})
+  property var folders: []
+  property var rooms: []
+  property var jobs: []
+  property bool missing: false
+
+  // ---- What the card is doing ----
+  property bool busy: false
+  property string lastError: ""
+  property bool confirmFunnel: false
+  property bool confirmRestart: false
+  property string kickArmed: ""      // "room/id" of the Kick button that asks again
+
+  Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+
+  function plain(s, max) { return String(s || "").replace(/[<>&\u0000-\u001f]/g, "").slice(0, max) }
+  readonly property var switchKeys: ["videoCalls", "voiceChat", "chat", "uploads", "guests", "trustTailnet"]
+
+  function accept(text) {
+    var s
+    try { s = JSON.parse(String(text).trim()) } catch (e) { return }
+    if (!s || typeof s !== "object") return
+    root.serverOn = s.server === true
+    root.tailscaleOn = s.tailscale === true
+    root.tailnetOn = s.tailnet === true
+    root.funnel = s.funnel === true
+    root.hasPassword = s.password === true
+    root.people = Math.max(0, Math.min(999, Number(s.people) || 0))
+    root.shareUrl = typeof s.url === "string" && /^https:\/\/[\w.-]+(:\d+)?$/.test(s.url) ? s.url : ""
+    if (!root.serverOn) { root.rooms = []; root.folders = []; root.jobs = []; return }
+
+    var sw = {}
+    var set = s.settings && typeof s.settings === "object" ? s.settings : {}
+    for (var k = 0; k < switchKeys.length; k++) sw[switchKeys[k]] = set[switchKeys[k]] === true
+    sw.maxPeople = Math.max(2, Math.min(50, Number(set.maxPeople) || 8))
+    sw.callMax = Math.max(2, Math.min(8, Number(set.callMax) || 4))
+    root.switches = sw
+
+    var fs = []
+    var fl = Array.isArray(s.folders) ? s.folders : []
+    for (var f = 0; f < fl.length && f < 30; f++) {
+      var x = fl[f]
+      if (!x || typeof x.dir !== "string") continue
+      fs.push({ id: /^[a-z0-9-]{0,40}$/.test(String(x.id)) ? String(x.id) : "", name: plain(x.name, 40), dir: plain(x.dir, 200), kind: x.kind === "added" ? "added" : x.kind === "converted" ? "converted" : "main" })
+    }
+    root.folders = fs
+
+    var rs = []
+    var rl = Array.isArray(s.rooms) ? s.rooms : []
+    for (var i = 0; i < rl.length && i < 20; i++) {
+      var r = rl[i]
+      if (!r || typeof r.id !== "string" || !/^[a-z0-9-]{1,40}$/.test(r.id)) continue
+      var ps = []
+      var pl = Array.isArray(r.people) ? r.people : []
+      for (var p = 0; p < pl.length && p < 50; p++) {
+        var q = pl[p]
+        if (!q || !Number.isInteger(q.id)) continue
+        ps.push({ id: q.id, name: plain(q.name, 24) || strings.t("room.someone"), from: ["pc", "tailnet", "internet", "network"].indexOf(q.from) >= 0 ? q.from : "network", call: q.call === true, voice: q.voice === true })
+      }
+      rs.push({ id: r.id, name: plain(r.name, 40) || r.id, locked: r.locked === true, watching: plain(r.watching, 80), playing: r.playing === true, people: ps })
+    }
+    root.rooms = rs
+  }
+  function acceptJobs(text) {
+    var s
+    try { s = JSON.parse(String(text).trim()) } catch (e) { return }
+    if (!s || !Array.isArray(s.jobs)) return
+    var out = []
+    for (var i = 0; i < s.jobs.length && i < 20; i++) {
+      var j = s.jobs[i]
+      if (!j || typeof j.path !== "string") continue
+      out.push({ name: plain(j.path.split("/").pop().replace(/\.[A-Za-z0-9]{2,4}$/, ""), 60), running: j.state === "running", pct: Math.max(0, Math.min(100, Number(j.pct) || 0)) })
+    }
+    root.jobs = out
+  }
+
+  function refresh() {
+    if (!poller.running) poller.running = true
+    if (root.serverOn && root.popupOpen && !jobsPoll.running) jobsPoll.running = true
+  }
+  Process {
+    id: poller
+    command: [root.command, "status", "--full"]
+    stdout: StdioCollector { waitForEnd: true; onStreamFinished: root.accept(text) }
+    onExited: function(exitCode) { root.missing = exitCode === 127 }
+  }
+  Process {
+    id: jobsPoll
+    command: [root.command, "convert"]
+    stdout: StdioCollector { waitForEnd: true; onStreamFinished: root.acceptJobs(text) }
+  }
+  // Every 15 s in the background (a terminal or a reboot can change things),
+  // every 2 s while the card is open.
+  Timer { interval: 15000; running: true; repeat: true; triggeredOnStart: true; onTriggered: root.refresh() }
+  Timer { interval: 2000; running: root.popupOpen; repeat: true; onTriggered: root.refresh() }
+
+  // One change at a time, then look again.
+  Process {
+    id: changer
+    stderr: StdioCollector { id: changeErr; waitForEnd: true }
+    onExited: function(exitCode) {
+      root.busy = false
+      root.lastError = exitCode === 0 ? "" : root.plain(String(changeErr.text).trim().replace(/^sang: /, ""), 200)
+      root.refresh()
+    }
+  }
+  function change(args) {
+    if (root.busy || changer.running) return
+    root.busy = true
+    root.lastError = ""
+    root.confirmFunnel = false
+    root.confirmRestart = false
+    root.kickArmed = ""
+    changer.command = [root.command].concat(args)
+    changer.running = true
+  }
+  Process { id: runner }
+  function run(args) { if (!runner.running) { runner.command = args; runner.running = true } }
+
+  function setServer(on) { change([on ? "on" : "off"]) }
+  function setTailnet(on) { change(["tailnet", on ? "on" : "off"]) }
+  function setFunnel(on) {
+    if (on && !root.confirmFunnel) { root.confirmFunnel = true; return }
+    change(["funnel", on ? "on" : "off"])
+  }
+  function setSwitch(key, value) { change(["settings", key + "=" + value]) }
+  function restartServer() {
+    if (root.jobs.some(function(j) { return j.running }) && !root.confirmRestart) { root.confirmRestart = true; return }
+    change(["restart"])
+  }
+  function kick(room, person) {
+    var key = room + "/" + person.id
+    if (root.kickArmed !== key) { root.kickArmed = key; return }
+    change(["kick", room, String(person.id), "10"])
+  }
+  // Typed in a terminal: a bar card can't always take keys, and it never echoes there.
+  function setPassword() {
+    run(["omarchy-launch-floating-terminal-with-presentation", root.command + " password --prompt"])
+    close()
+  }
+  function pickFolder() { change(["folder", "pick"]) }
+  function removeFolder(id) { change(["folder", "remove", id]) }
+  function openSang() { run([root.command, "open"]); close() }
+  function copyLink() { run([root.command, "copy"]) }
+
+  function fromGlyph(from) { return from === "pc" ? "\u{F0379}" : from === "tailnet" ? "\u{F0318}" : from === "internet" ? "\u{F01E7}" : "\u{F06F3}" }
+
+  // ---- Bar ----
+  property bool popupOpen: false
+  // The shell's IPC opens and closes the card too (a keybinding can call
+  // `omarchy-shell shell toggle hardik88t.sang`).
+  readonly property bool opened: popupOpen
+  function open() { popupOpen = true; refresh() }
+  function close() { popupOpen = false; confirmFunnel = false; confirmRestart = false; kickArmed = "" }
+  readonly property string barLabel: root.serverOn && root.showCount && root.people > 0 ? Commons.I18n.formatNumber(root.people) : ""
+  readonly property string markGap: "  "
+
+  WidgetButton {
+    id: button
+    anchors.fill: parent
+    bar: root.bar
+    hasVisualContent: true
+    text: root.barLabel ? root.markGap + root.barLabel : ""
+    fixedWidth: root.barLabel ? -1 : Style.bar.iconSlot
+    dimmed: !root.serverOn && !root.busy
+    active: root.funnel
+    SangMark {
+      id: mark
+      size: Style.bar.iconSize + 5
+      x: root.barLabel ? (button.width - labelWidth.width) / 2 + (gapWidth.width - width) / 2 : (button.width - width) / 2
+      y: (button.height - height) / 2
+      brand: root.serverOn
+      color: button.foreground
+      scale: button.pressScale
+      SequentialAnimation on opacity {
+        running: root.busy
+        loops: Animation.Infinite
+        onRunningChanged: if (!running) mark.opacity = 1
+        NumberAnimation { to: 0.35; duration: Style.duration(500); easing.type: Easing.InOutSine }
+        NumberAnimation { to: 1; duration: Style.duration(500); easing.type: Easing.InOutSine }
+      }
+    }
+    // On the internet: a globe on the mark, in the alert color.
+    Rectangle {
+      visible: root.funnel
+      width: Math.round(mark.size * 0.62)
+      height: width
+      radius: width / 2
+      x: mark.x + mark.width - width * 0.7
+      y: mark.y + mark.height - height * 0.75
+      color: Commons.Color.background
+      PlainLabel {
+        anchors.centerIn: parent
+        text: "\u{F01E7}"
+        color: Commons.Color.urgent
+        font.family: root.fontFamily
+        font.pixelSize: Math.round(parent.width * 1.0)
+        elide: Text.ElideNone
+      }
+    }
+    TextMetrics { id: labelWidth; font.family: button.fontFamily; font.pixelSize: button.fontSize; text: button.text }
+    TextMetrics { id: gapWidth; font.family: button.fontFamily; font.pixelSize: button.fontSize; text: root.markGap }
+    tooltipText: {
+      if (root.popupOpen) return ""
+      var t = root.busy ? strings.t("tooltip.busy")
+        : root.missing ? strings.t("tooltip.missing").arg(root.plain(root.command, 200))
+        : !root.serverOn ? strings.t("tooltip.off")
+        : root.funnel ? strings.t("tooltip.internet")
+        : root.tailnetOn ? strings.t("tooltip.tailnet")
+        : strings.t("tooltip.pc")
+      if (root.serverOn) t += "\n" + (root.people ? strings.tn("tooltip.people", root.people).arg(root.people) : strings.t("tooltip.nobody"))
+      t += "\n" + strings.t("tooltip.mouse")
+      return root.lastError && !root.busy ? t + "\n" + strings.t("tooltip.error").arg(root.lastError) : t
+    }
+    onPressed: function(mouseButton) {
+      if (mouseButton === Qt.RightButton) { if (root.serverOn) root.copyLink(); return }
+      root.popupOpen = !root.popupOpen
+      if (root.popupOpen) root.refresh()
+      else root.close()
+    }
+  }
+
+  // ---- Card ----
+  PopupCard {
+    id: popup
+    anchorItem: root
+    bar: root.bar
+    owner: root
+    open: root.popupOpen
+    contentWidth: popup.fittedContentWidth(Style.space(380))
+    contentHeight: popup.fittedContentHeight(card.implicitHeight)
+
+    Flickable {
+      anchors.fill: parent
+      contentHeight: card.implicitHeight
+      clip: true
+      boundsBehavior: Flickable.StopAtBounds
+
+    Column {
+      id: card
+      width: parent.width
+      spacing: Style.space(8)
+
+      // Where Sang is, in one line.
+      Column {
+        width: parent.width
+        PlainLabel {
+          width: parent.width
+          text: root.busy ? strings.t("card.busy") : root.missing ? strings.t("card.missing") : !root.serverOn ? strings.t("card.off")
+            : root.funnel ? strings.t("card.internet") : root.tailnetOn ? strings.t("card.tailnet") : strings.t("card.pc")
+          color: root.funnel ? Commons.Color.urgent : root.cardText
+          font.pixelSize: Style.font.subtitle
+          font.bold: true
+        }
+        PlainLabel {
+          width: parent.width
+          visible: root.serverOn
+          text: (root.tailnetOn && root.shareUrl ? root.shareUrl : strings.t("card.localhost")) + "  ·  "
+            + (root.people ? strings.tn("tooltip.people", root.people).arg(root.people) : strings.t("tooltip.nobody"))
+          color: root.cardDim
+          font.pixelSize: Style.font.bodySmall
+        }
+      }
+
+      // The three layers; each needs the one before it.
+      Column {
+        width: parent.width
+        spacing: Style.space(2)
+        SwitchRow {
+          w: root
+          icon: "\u{F0425}"
+          title: strings.t("layer.server")
+          sub: strings.t("layer.serverSub")
+          on: root.serverOn
+          enabledState: !root.busy && !root.missing
+          onToggled: root.setServer(!root.serverOn)
+        }
+        SwitchRow {
+          w: root
+          icon: "\u{F0318}"
+          title: strings.t("layer.tailnet")
+          sub: root.tailscaleOn ? strings.t("layer.tailnetSub") : strings.t("layer.tailscaleOff")
+          on: root.tailnetOn
+          enabledState: !root.busy && root.tailscaleOn && !root.missing
+          onToggled: root.setTailnet(!root.tailnetOn)
+        }
+        SwitchRow {
+          w: root
+          icon: "\u{F01E7}"
+          title: strings.t("layer.funnel")
+          sub: root.funnel ? strings.t("layer.funnelOnSub") : root.hasPassword ? strings.t("layer.funnelSub") : strings.t("layer.funnelNeedsPw")
+          on: root.funnel || root.confirmFunnel
+          warn: true
+          enabledState: !root.busy && root.tailscaleOn && (root.funnel || root.hasPassword) && !root.missing
+          onToggled: root.confirmFunnel ? (root.confirmFunnel = false) : root.setFunnel(!root.funnel)
+        }
+        // Before Funnel goes on: what it means.
+        Column {
+          width: parent.width
+          visible: root.confirmFunnel
+          spacing: Style.space(6)
+          PlainLabel {
+            width: parent.width
+            text: strings.t("funnel.warn")
+            color: root.cardText
+            font.pixelSize: Style.font.bodySmall
+            wrapMode: Text.Wrap
+            elide: Text.ElideNone
+          }
+          Row {
+            anchors.right: parent.right
+            spacing: Style.space(6)
+            Btn { w: root; label: strings.t("common.cancel"); onClicked: root.confirmFunnel = false }
+            Btn { w: root; icon: "\u{F01E7}"; label: strings.t("funnel.confirm"); lit: true; enabledState: !root.busy; onClicked: root.setFunnel(true) }
+          }
+        }
+      }
+
+      // The one password, over everything but this PC.
+      Item {
+        width: parent.width
+        visible: root.serverOn
+        implicitHeight: Math.max(pwText.implicitHeight, pwBtns.implicitHeight)
+        Column {
+          id: pwText
+          anchors.left: parent.left
+          anchors.right: pwBtns.left
+          anchors.leftMargin: Style.space(8)
+          anchors.rightMargin: Style.space(10)
+          anchors.verticalCenter: parent.verticalCenter
+          PlainLabel {
+            width: parent.width
+            leftPadding: Style.space(28)
+            text: root.hasPassword ? strings.t("pw.on") : strings.t("pw.off")
+            color: root.hasPassword ? root.cardText : Commons.Color.urgent
+            PlainLabel { text: root.hasPassword ? "\u{F033E}" : "\u{F0FC6}"; color: root.hasPassword ? root.accent : Commons.Color.urgent; font.family: root.fontFamily; elide: Text.ElideNone }
+          }
+          PlainLabel {
+            width: parent.width
+            leftPadding: Style.space(28)
+            text: root.hasPassword ? (root.switches.trustTailnet ? strings.t("pw.onSubTrusted") : strings.t("pw.onSub")) : strings.t("pw.offSub")
+            color: root.cardDim
+            font.pixelSize: Style.font.bodySmall
+            wrapMode: Text.Wrap
+            elide: Text.ElideNone
+          }
+        }
+        Row {
+          id: pwBtns
+          anchors.right: parent.right
+          anchors.rightMargin: Style.space(8)
+          anchors.verticalCenter: parent.verticalCenter
+          spacing: Style.space(6)
+          Btn { w: root; icon: "\u{F030B}"; label: root.hasPassword ? strings.t("pw.change") : strings.t("pw.set"); lit: !root.hasPassword; onClicked: root.setPassword() }
+          Btn { w: root; visible: root.hasPassword && !root.funnel; label: strings.t("pw.remove"); enabledState: !root.busy; onClicked: root.change(["password", "--clear"]) }
+        }
+      }
+
+      Rectangle { width: parent.width; height: 1; visible: root.serverOn; color: Util.alpha(root.cardText, 0.12) }
+
+      // Rooms and who's in them.
+      Column {
+        width: parent.width
+        spacing: Style.space(4)
+        visible: root.serverOn
+        PlainLabel {
+          leftPadding: Style.space(8)
+          text: strings.t("card.rooms")
+          color: root.cardDim
+          font.pixelSize: Style.font.bodySmall
+        }
+        PlainLabel {
+          visible: root.rooms.length === 0
+          leftPadding: Style.space(8)
+          text: strings.t("card.noRooms")
+          color: root.cardDim
+          font.pixelSize: Style.font.bodySmall
+        }
+        Repeater {
+          model: root.rooms
+          delegate: Rectangle {
+            id: roomBox
+            required property var modelData
+            width: card.width
+            implicitHeight: roomCol.implicitHeight + Style.space(12)
+            radius: Style.space(8)
+            color: Util.alpha(root.cardText, 0.05)
+            Column {
+              id: roomCol
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              anchors.leftMargin: Style.space(10)
+              anchors.rightMargin: Style.space(8)
+              spacing: Style.space(2)
+              PlainLabel {
+                width: parent.width
+                text: roomBox.modelData.name + (roomBox.modelData.locked ? "  \u{F033E}" : "")
+                color: root.cardText
+                font.family: root.fontFamily
+                font.bold: true
+              }
+              PlainLabel {
+                width: parent.width
+                text: roomBox.modelData.watching ? (roomBox.modelData.playing ? "\u{F040A}  " : "\u{F03E4}  ") + roomBox.modelData.watching : strings.t("room.nothing")
+                color: root.cardDim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+              }
+              Repeater {
+                model: roomBox.modelData.people
+                delegate: Item {
+                  id: personRow
+                  required property var modelData
+                  readonly property bool armed: root.kickArmed === roomBox.modelData.id + "/" + modelData.id
+                  width: roomCol.width
+                  implicitHeight: Math.max(personName.implicitHeight, kickBtn.implicitHeight)
+                  PlainLabel {
+                    id: personName
+                    anchors.left: parent.left
+                    anchors.right: kickBtn.left
+                    anchors.rightMargin: Style.space(8)
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: root.fromGlyph(personRow.modelData.from) + "  " + personRow.modelData.name
+                      + (personRow.modelData.call ? "  \u{F0567}" : "") + (personRow.modelData.voice ? "  \u{F036C}" : "")
+                    color: root.cardText
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.bodySmall
+                  }
+                  Btn {
+                    id: kickBtn
+                    w: root
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: personRow.modelData.from !== "pc"
+                    label: personRow.armed ? strings.t("room.kickSure") : strings.t("room.kick")
+                    lit: personRow.armed
+                    enabledState: !root.busy
+                    onClicked: root.kick(roomBox.modelData.id, personRow.modelData)
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // What every room may do. People turn their own camera and mic on and
+      // off in Sang; these say whether they can at all.
+      Column {
+        width: parent.width
+        spacing: Style.space(2)
+        visible: root.serverOn
+        PlainLabel { leftPadding: Style.space(8); text: strings.t("card.switches"); color: root.cardDim; font.pixelSize: Style.font.bodySmall }
+        Repeater {
+          model: [
+            { key: "videoCalls", icon: "\u{F0567}" },
+            { key: "voiceChat", icon: "\u{F036C}" },
+            { key: "chat", icon: "\u{F0369}" },
+            { key: "uploads", icon: "\u{F0552}" },
+            { key: "guests", icon: "\u{F01E7}" },
+            { key: "trustTailnet", icon: "\u{F0318}" }
+          ]
+          delegate: SwitchRow {
+            required property var modelData
+            w: root
+            icon: modelData.icon
+            title: strings.t("sw." + modelData.key)
+            on: root.switches[modelData.key] === true
+            enabledState: !root.busy
+            onToggled: root.setSwitch(modelData.key, !(root.switches[modelData.key] === true))
+          }
+        }
+        // Numbers: room size and how many can be on camera.
+        Repeater {
+          model: [
+            { key: "maxPeople", icon: "\u{F0849}", min: 2, max: 50 },
+            { key: "callMax", icon: "\u{F0567}", min: 2, max: 8 }
+          ]
+          delegate: Item {
+            id: numRow
+            required property var modelData
+            readonly property int value: root.switches[modelData.key] || modelData.min
+            width: card.width
+            implicitHeight: Math.max(numText.implicitHeight, numBtns.implicitHeight) + Style.space(8)
+            PlainLabel {
+              id: numText
+              anchors.left: parent.left
+              anchors.leftMargin: Style.space(8)
+              anchors.right: numBtns.left
+              anchors.verticalCenter: parent.verticalCenter
+              leftPadding: Style.space(28)
+              text: strings.t("num." + numRow.modelData.key)
+              color: root.cardText
+              PlainLabel { text: numRow.modelData.icon; color: root.cardDim; font.family: root.fontFamily; anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideNone }
+            }
+            Row {
+              id: numBtns
+              anchors.right: parent.right
+              anchors.rightMargin: Style.space(8)
+              anchors.verticalCenter: parent.verticalCenter
+              spacing: Style.space(6)
+              Btn { w: root; icon: "\u{F0374}"; enabledState: !root.busy && numRow.value > numRow.modelData.min; onClicked: root.setSwitch(numRow.modelData.key, numRow.value - 1) }
+              PlainLabel {
+                anchors.verticalCenter: parent.verticalCenter
+                width: Style.space(24)
+                horizontalAlignment: Text.AlignHCenter
+                text: Commons.I18n.formatNumber(numRow.value)
+                color: root.cardText
+                font.bold: true
+              }
+              Btn { w: root; icon: "\u{F0415}"; enabledState: !root.busy && numRow.value < numRow.modelData.max; onClicked: root.setSwitch(numRow.modelData.key, numRow.value + 1) }
+            }
+          }
+        }
+      }
+
+      // The library: only folders chosen here are ever served.
+      Column {
+        width: parent.width
+        spacing: Style.space(2)
+        visible: root.serverOn
+        PlainLabel { leftPadding: Style.space(8); text: strings.t("card.folders"); color: root.cardDim; font.pixelSize: Style.font.bodySmall }
+        Repeater {
+          model: root.folders
+          delegate: Item {
+            id: folderRow
+            required property var modelData
+            width: card.width
+            implicitHeight: Math.max(folderText.implicitHeight, folderBtn.implicitHeight) + Style.space(4)
+            Column {
+              id: folderText
+              anchors.left: parent.left
+              anchors.leftMargin: Style.space(8)
+              anchors.right: folderBtn.left
+              anchors.rightMargin: Style.space(8)
+              anchors.verticalCenter: parent.verticalCenter
+              PlainLabel {
+                width: parent.width
+                text: "\u{F024B}  " + folderRow.modelData.name + (folderRow.modelData.kind === "main" ? "  ·  " + strings.t("folder.main") : folderRow.modelData.kind === "converted" ? "  ·  " + strings.t("folder.converted") : "")
+                color: root.cardText
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+              }
+              PlainLabel {
+                width: parent.width
+                text: folderRow.modelData.dir
+                color: root.cardDim
+                font.pixelSize: Style.font.bodySmall
+                elide: Text.ElideMiddle
+              }
+            }
+            Btn {
+              id: folderBtn
+              w: root
+              anchors.right: parent.right
+              anchors.rightMargin: Style.space(8)
+              anchors.verticalCenter: parent.verticalCenter
+              visible: folderRow.modelData.kind === "added"
+              icon: "\u{F0156}"
+              enabledState: !root.busy
+              onClicked: root.removeFolder(folderRow.modelData.id)
+            }
+          }
+        }
+        Btn {
+          anchors.right: parent.right
+          anchors.rightMargin: Style.space(8)
+          w: root
+          icon: "\u{F0257}"
+          label: strings.t("folder.add")
+          enabledState: !root.busy
+          onClicked: root.pickFolder()
+        }
+      }
+
+      // Conversions, running first.
+      Column {
+        width: parent.width
+        visible: root.serverOn && root.jobs.length > 0
+        Repeater {
+          model: root.jobs.slice(0, 3)
+          delegate: PlainLabel {
+            required property var modelData
+            width: card.width
+            leftPadding: Style.space(8)
+            text: "\u{F04E6}  " + (modelData.running ? strings.t("convert.running").arg(modelData.name).arg(Commons.I18n.formatNumber(Math.floor(modelData.pct)))
+              : strings.t("convert.waiting").arg(modelData.name))
+            color: modelData.running ? root.cardText : root.cardDim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+        }
+      }
+
+      PlainLabel {
+        width: parent.width
+        visible: root.confirmRestart
+        text: strings.t("card.restartWarn")
+        color: Commons.Color.urgent
+        font.pixelSize: Style.font.bodySmall
+        wrapMode: Text.Wrap
+        elide: Text.ElideNone
+      }
+      PlainLabel {
+        width: parent.width
+        visible: root.lastError !== ""
+        text: root.lastError
+        color: Commons.Color.urgent
+        font.pixelSize: Style.font.bodySmall
+        wrapMode: Text.Wrap
+        elide: Text.ElideNone
+      }
+
+      Row {
+        visible: root.serverOn
+        anchors.horizontalCenter: parent.horizontalCenter
+        spacing: Style.space(6)
+        Btn { w: root; icon: "\u{F03CC}"; label: strings.t("card.open"); onClicked: root.openSang() }
+        Btn { w: root; icon: "\u{F018F}"; label: strings.t("card.copy"); onClicked: root.copyLink() }
+        Btn {
+          w: root
+          icon: "\u{F0709}"
+          label: root.confirmRestart ? strings.t("card.restartSure") : strings.t("card.restart")
+          lit: root.confirmRestart
+          enabledState: !root.busy
+          onClicked: root.restartServer()
+        }
+      }
+    }
+    }
+  }
+}

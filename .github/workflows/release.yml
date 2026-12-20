@@ -1,0 +1,22 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version matches the tag
+        run: test "v$(jq -r .version manifest.json)" = "$GITHUB_REF_NAME"
+      - name: Package
+        run: |
+          mkdir -p dist/hardik88t.sang
+          cp -r *.qml manifest.json i18n LICENSE README.md dist/hardik88t.sang/
+          (cd dist && zip -qr "hardik88t.sang-$GITHUB_REF_NAME.zip" hardik88t.sang)
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/*.zip --title "Sang for Omarchy $GITHUB_REF_NAME" --generate-notes

@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# A stand-in for `sang` with made-up data, for screenshots and trying the card
+# without a server: omarchy bar set hardik88t.sang command "$PWD/docs/demo-sang"
+case "${1:-}" in
+  status) cat <<'JSON'
+{"server":true,"tailscale":true,"tailnet":true,"funnel":false,"url":"https://movie-night.example.ts.net:8443","local":"http://localhost:8080","people":3,"password":true,
+ "settings":{"videoCalls":true,"voiceChat":true,"chat":true,"uploads":false,"guests":true,"trustTailnet":false,"maxPeople":8,"callMax":4,"folders":[]},
+ "folders":[{"id":"","name":"Movies","dir":"/srv/films","kind":"main"},{"id":"shorts","name":"Shorts","dir":"/mnt/media/shorts","kind":"added"},{"id":"sang","name":"Converted","dir":"/srv/films-converted","kind":"converted"}],
+ "rooms":[{"id":"friday","name":"Friday night","locked":true,"watching":"Big Buck Bunny","playing":true,
+   "people":[{"id":1,"name":"Asha","from":"tailnet","call":true,"voice":false},{"id":2,"name":"Ravi","from":"internet","call":true,"voice":false}]},
+  {"id":"kids","name":"Kids","locked":false,"watching":"Sintel","playing":false,"people":[{"id":3,"name":"Mira","from":"tailnet","call":false,"voice":true}]}]}
+JSON
+  ;;
+  convert) echo '{"jobs":[{"path":"/srv/films/Tears of Steel.mkv","state":"running","pct":42}]}' ;;
+  *) exit 0 ;;
+esac

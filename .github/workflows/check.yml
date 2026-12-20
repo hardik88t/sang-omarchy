@@ -1,0 +1,32 @@
+name: Check
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Manifest and strings are valid JSON
+        run: |
+          jq -e '.id == "hardik88t.sang" and .entryPoints.barWidget == "BarWidget.qml"' manifest.json
+          for f in i18n/*.json; do jq -e . "$f" >/dev/null; done
+      - name: Every string used exists in English
+        run: |
+          missing=$(grep -oE 'strings\.tn?\("[a-zA-Z.]+"[),]' *.qml | sed -E 's/.*\("//; s/"[),]$//' | sort -u | while read -r k; do jq -e --arg k "$k" 'has($k)' i18n/en.json >/dev/null || echo "$k"; done)
+          [ -z "$missing" ] || { echo "Missing strings: $missing"; exit 1; }
+      - name: No text reads markup
+        run: |
+          # Names and titles come from other people: only PlainLabel draws text.
+          ! grep -nE '^\s*Text\s*\{' $(ls *.qml | grep -v PlainLabel.qml)
+          grep -q 'textFormat: Text.PlainText' PlainLabel.qml
+      - name: No commands through a shell
+        run: "! grep -nE '\\[\"(ba)?sh\", *\"-c\"' *.qml"
+      - name: Secret scan
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
