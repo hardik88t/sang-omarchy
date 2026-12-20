@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "hardik88t.sang",
   "name": "Sang",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "author": "hardik88t",
   "license": "MIT",
   "description": "Run Sang, the watch party, from the bar: server, tailnet and internet switches, one password, who's in each room, kick, calls/chat switches and library folders",

@@ -64,5 +64,20 @@
   "folder.converted": "converted copies",
   "folder.add": "Add a folder",
   "convert.running": "Converting %1 · %2%",
-  "convert.waiting": "Waiting: %1"
+  "convert.waiting": "Waiting: %1",
+  "tab.now": "Now",
+  "tab.rooms": "Rooms",
+  "tab.roomsCount": "Rooms · %1",
+  "tab.settings": "Settings",
+  "tab.library": "Library",
+  "tab.libraryBusy": "Library 󰓦",
+  "now.live": "Live",
+  "now.liveOff": "Turn it on to watch together",
+  "now.funnelOn": "Anyone with the link can reach it (with the password)",
+  "now.funnelOff": "Off: only your devices on the tailnet",
+  "now.who": "Who's in",
+  "now.more": "+%1 more: see Rooms",
+  "now.links": "Room links",
+  "now.copy": "Copy",
+  "now.thisPc": "On this PC only: turn on the tailnet in Settings"
 }

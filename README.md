@@ -2,16 +2,14 @@
 
 Run [Sang](https://github.com/hardik88t/sang), the watch party, from the [Omarchy](https://omarchy.org) bar.
 
-<img src="docs/card.png" alt="The Sang card: server, tailnet and internet switches, the password, rooms with who's in them and a Kick button, and the switches every room follows" width="420">
+<img src="docs/card.png" alt="The Sang card's Now tab: Live and Internet switches, who's in, and each room's link with Copy and Open buttons" width="420">
 
-The icon is Sang's mark. It lights up while Sang runs, shows how many people are in, and gets a globe when Sang is on the internet. Click it for the card:
+The icon is Sang's mark. It lights up while Sang runs, shows how many people are in, and gets a globe when Sang is on the internet. Click it (or right-click to copy the link) for the card, which always opens on **Now**:
 
-- **Server, Tailnet, Internet.** Three switches, each on top of the one before. *Tailnet* gives Sang an https address on your Tailscale network. *Internet* opens that address to everyone through Tailscale Funnel, after a warning, and only once Sang has a password.
-- **One password** over everything but this PC: every room, the library and the rooms list. Set or change it in a small terminal, where it's never echoed.
-- **Rooms**: what's on, who's in (from this PC, your tailnet or the internet; on camera or voice), and **Kick** (out for 10 minutes; click twice).
-- **Every room**: video calls, voice chat, chat, uploads, visitors from the internet, whether your tailnet skips the password, people per room, cameras per call. The server enforces them, so a page can't get round them.
-- **Library folders**: the only folders Sang serves. Add one with Omarchy's folder chooser; the web page can't browse or add any.
-- **Open Sang**, **Copy link** (right-click the icon does that too), **Restart**.
+- **Now**, what you look at all the time: **Live** (Sang on or off), **Internet** (Tailscale Funnel, after a warning, and only once Sang has a password), **who's in** (from this PC, your tailnet or the internet; on camera or voice), and each **room's link** with Copy and Open.
+- **Rooms**: what each room is watching, who's in it, and **Kick** (out for 10 minutes; click twice).
+- **Settings**: **Tailnet** (an https address on your Tailscale network), the **one password** over everything but this PC (set or changed in a small terminal, never echoed), what **every room** may do (video calls, voice chat, chat, uploads, visitors from the internet, whether your tailnet skips the password, people per room, cameras per call; the server enforces them), and **Restart**.
+- **Library**: the only folders Sang serves (add one with Omarchy's folder chooser; the web page can't browse or add any), and conversions in progress.
 
 There's no play or pause here on purpose: that belongs to the people watching.
 
