@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls
 import qs.Commons
 import qs.Commons as Commons
 
@@ -53,4 +54,7 @@ Rectangle {
     cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
     onClicked: btn.clicked()
   }
+  ToolTip.visible: btn.hint !== "" && mouse.containsMouse
+  ToolTip.delay: 400
+  ToolTip.text: btn.hint
 }

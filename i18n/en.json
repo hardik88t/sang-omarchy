@@ -79,5 +79,11 @@
   "now.more": "+%1 more: see Rooms",
   "now.links": "Room links",
   "now.copy": "Copy",
-  "now.thisPc": "On this PC only: turn on the tailnet in Settings"
+  "now.copied": "Copied",
+  "now.thisPc": "On this PC only: turn on the tailnet in Settings",
+  "common.sure": "Sure?",
+  "common.dismiss": "Dismiss",
+  "common.logs": "Logs",
+  "room.mpv": "mpv",
+  "convert.more": "+%1 more queued"
 }

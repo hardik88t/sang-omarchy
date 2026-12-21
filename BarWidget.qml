@@ -56,7 +56,11 @@ BarWidget {
   property string lastError: ""
   property bool confirmFunnel: false
   property bool confirmRestart: false
+  property bool confirmClearPw: false
   property string kickArmed: ""      // "room/id" of the Kick button that asks again
+  property string removeFolderArmed: ""
+  property string copiedId: ""
+  Timer { id: copiedTimer; interval: 1500; onTriggered: root.copiedId = "" }
   // The card's tabs: "now" (what's looked at all the time), "rooms", "settings", "library".
   // It always opens on "now".
   property string tab: "now"
@@ -170,7 +174,9 @@ BarWidget {
     root.lastError = ""
     root.confirmFunnel = false
     root.confirmRestart = false
+    root.confirmClearPw = false
     root.kickArmed = ""
+    root.removeFolderArmed = ""
     changer.command = [root.command].concat(args)
     changer.running = true
   }
@@ -199,10 +205,23 @@ BarWidget {
     close()
   }
   function pickFolder() { change(["folder", "pick"]) }
-  function removeFolder(id) { change(["folder", "remove", id]) }
+  function removeFolder(id) {
+    if (root.removeFolderArmed !== id) { root.removeFolderArmed = id; return }
+    change(["folder", "remove", id])
+  }
+  function clearPassword() {
+    if (!root.confirmClearPw) { root.confirmClearPw = true; return }
+    change(["password", "--clear"])
+  }
   function openSang(room) { run(room ? [root.command, "open", room] : [root.command, "open"]); close() }
-  function copyLink(room) { run(room ? [root.command, "copy", room] : [root.command, "copy"]) }
-  function roomUrl(id) { return root.tailnetOn && root.shareUrl ? root.shareUrl.replace(/^https:\/\//, "") + "/r/" + id : strings.t("now.thisPc") }
+  function openMpv(room) { run([root.command, "mpv", "--room", room]); close() }
+  function openLogs() { run(["omarchy-launch-floating-terminal-with-presentation", root.command + " logs"]); close() }
+  function copyLink(room) {
+    run(room ? [root.command, "copy", room] : [root.command, "copy"])
+    root.copiedId = room || "__root__"
+    copiedTimer.restart()
+  }
+  function roomUrl(id) { return root.tailnetOn && root.shareUrl ? "/r/" + id : strings.t("now.thisPc") }
 
   function fromGlyph(from) { return from === "pc" ? "\u{F0379}" : from === "tailnet" ? "\u{F0318}" : from === "internet" ? "\u{F01E7}" : "\u{F06F3}" }
 
@@ -212,7 +231,8 @@ BarWidget {
   // `omarchy-shell shell toggle hardik88t.sang`).
   readonly property bool opened: popupOpen
   function open() { popupOpen = true; refresh() }
-  function close() { popupOpen = false; confirmFunnel = false; confirmRestart = false; kickArmed = ""; tab = "now" }
+  function clearArmed() { confirmFunnel = false; confirmRestart = false; confirmClearPw = false; kickArmed = ""; removeFolderArmed = "" }
+  function close() { popupOpen = false; clearArmed(); tab = "now" }
   readonly property string barLabel: root.serverOn && root.showCount && root.people > 0 ? Commons.I18n.formatNumber(root.people) : ""
   readonly property string markGap: "  "
 
@@ -302,15 +322,33 @@ BarWidget {
       width: parent.width
       spacing: Style.space(8)
 
-      // Where Sang is, in one line, and the tabs.
-      PlainLabel {
+      // Where Sang is, in one line, with a quick Open button when running.
+      Item {
         width: parent.width
-        leftPadding: Style.space(4)
-        text: root.busy ? strings.t("card.busy") : root.missing ? strings.t("card.missing") : !root.serverOn ? strings.t("card.off")
-          : root.funnel ? strings.t("card.internet") : root.tailnetOn ? strings.t("card.tailnet") : strings.t("card.pc")
-        color: root.funnel ? Commons.Color.urgent : root.cardText
-        font.pixelSize: Style.font.subtitle
-        font.bold: true
+        implicitHeight: Math.max(headTitle.implicitHeight, headOpen.implicitHeight)
+        PlainLabel {
+          id: headTitle
+          anchors.left: parent.left
+          anchors.right: headOpen.visible ? headOpen.left : parent.right
+          anchors.rightMargin: Style.space(6)
+          anchors.verticalCenter: parent.verticalCenter
+          leftPadding: Style.space(4)
+          text: root.missing ? strings.t("card.missing") : !root.serverOn ? strings.t("card.off")
+            : root.funnel ? strings.t("card.internet") : root.tailnetOn ? strings.t("card.tailnet") : strings.t("card.pc")
+          color: root.funnel ? Commons.Color.urgent : root.cardText
+          font.pixelSize: Style.font.subtitle
+          font.bold: true
+        }
+        Btn {
+          id: headOpen
+          visible: root.serverOn
+          anchors.right: parent.right
+          anchors.verticalCenter: parent.verticalCenter
+          w: root
+          icon: "\u{F03CC}"
+          hint: strings.t("card.open")
+          onClicked: root.openSang("")
+        }
       }
       Row {
         id: tabs
@@ -349,7 +387,7 @@ BarWidget {
               anchors.fill: parent
               hoverEnabled: true
               cursorShape: Qt.PointingHandCursor
-              onClicked: { root.tab = tabBtn.modelData.key; root.kickArmed = ""; root.confirmRestart = false }
+              onClicked: { root.tab = tabBtn.modelData.key; root.clearArmed() }
             }
           }
         }
@@ -383,6 +421,16 @@ BarWidget {
             warn: true
             enabledState: !root.busy && root.tailscaleOn && (root.funnel || root.hasPassword) && !root.missing
             onToggled: root.confirmFunnel ? (root.confirmFunnel = false) : root.setFunnel(!root.funnel)
+          }
+          Btn {
+            visible: root.serverOn && root.tailscaleOn && !root.hasPassword
+            anchors.right: parent.right
+            anchors.rightMargin: Style.space(4)
+            w: root
+            icon: "\u{F030B}"
+            label: strings.t("pw.set")
+            lit: true
+            onClicked: root.setPassword()
           }
           // Before Funnel goes on: what it means.
           Column {
@@ -473,10 +521,10 @@ BarWidget {
                 }
                 PlainLabel {
                   width: parent.width
-                  text: root.roomUrl(linkRow.modelData.id)
+                  text: root.roomUrl(linkRow.modelData.id) + (linkRow.modelData.watching ? "  ·  " + linkRow.modelData.watching : "")
                   color: root.cardDim
                   font.pixelSize: Style.font.bodySmall
-                  elide: Text.ElideMiddle
+                  elide: Text.ElideRight
                 }
               }
               Row {
@@ -485,10 +533,24 @@ BarWidget {
                 anchors.rightMargin: Style.space(4)
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: Style.space(4)
-                Btn { w: root; icon: "\u{F018F}"; label: strings.t("now.copy"); onClicked: root.copyLink(linkRow.modelData.id) }
-                Btn { w: root; icon: "\u{F03CC}"; onClicked: root.openSang(linkRow.modelData.id) }
+                Btn {
+                  w: root
+                  icon: root.copiedId === linkRow.modelData.id ? "\u{F012C}" : "\u{F018F}"
+                  label: root.copiedId === linkRow.modelData.id ? strings.t("now.copied") : strings.t("now.copy")
+                  lit: root.copiedId === linkRow.modelData.id
+                  onClicked: root.copyLink(linkRow.modelData.id)
+                }
+                Btn { w: root; icon: "\u{F03CC}"; hint: strings.t("card.open"); onClicked: root.openSang(linkRow.modelData.id) }
               }
             }
+          }
+          PlainLabel {
+            visible: root.rooms.length > 4
+            leftPadding: Style.space(8)
+            text: strings.t("now.more").arg(Commons.I18n.formatNumber(root.rooms.length - 4))
+            color: root.accent
+            font.pixelSize: Style.font.bodySmall
+            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.tab = "rooms" }
           }
           Row {
             visible: root.rooms.length === 0
@@ -530,12 +592,29 @@ BarWidget {
               anchors.leftMargin: Style.space(10)
               anchors.rightMargin: Style.space(8)
               spacing: Style.space(2)
-              PlainLabel {
+              Item {
                 width: parent.width
-                text: roomBox.modelData.name + (roomBox.modelData.locked ? "  \u{F033E}" : "")
-                color: root.cardText
-                font.family: root.fontFamily
-                font.bold: true
+                implicitHeight: Math.max(roomTitle.implicitHeight, roomActs.implicitHeight)
+                PlainLabel {
+                  id: roomTitle
+                  anchors.left: parent.left
+                  anchors.right: roomActs.left
+                  anchors.rightMargin: Style.space(6)
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: roomBox.modelData.name + (roomBox.modelData.locked ? "  \u{F033E}" : "")
+                  color: root.cardText
+                  font.family: root.fontFamily
+                  font.bold: true
+                }
+                Row {
+                  id: roomActs
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  spacing: Style.space(4)
+                  Btn { w: root; icon: root.copiedId === roomBox.modelData.id ? "\u{F012C}" : "\u{F018F}"; lit: root.copiedId === roomBox.modelData.id; hint: strings.t("now.copy"); onClicked: root.copyLink(roomBox.modelData.id) }
+                  Btn { w: root; label: strings.t("room.mpv"); hint: "Watch in mpv"; onClicked: root.openMpv(roomBox.modelData.id) }
+                  Btn { w: root; icon: "\u{F03CC}"; hint: strings.t("card.open"); onClicked: root.openSang(roomBox.modelData.id) }
+                }
               }
               PlainLabel {
                 width: parent.width
@@ -631,7 +710,7 @@ BarWidget {
             anchors.verticalCenter: parent.verticalCenter
             spacing: Style.space(6)
             Btn { w: root; icon: "\u{F030B}"; label: root.hasPassword ? strings.t("pw.change") : strings.t("pw.set"); lit: !root.hasPassword; onClicked: root.setPassword() }
-            Btn { w: root; visible: root.hasPassword && !root.funnel; label: strings.t("pw.remove"); enabledState: !root.busy; onClicked: root.change(["password", "--clear"]) }
+            Btn { w: root; visible: root.hasPassword && !root.funnel; label: root.confirmClearPw ? strings.t("common.sure") : strings.t("pw.remove"); lit: root.confirmClearPw; enabledState: !root.busy; onClicked: root.clearPassword() }
           }
         }
         Rectangle { width: parent.width; height: 1; color: Util.alpha(root.cardText, 0.12) }
@@ -770,7 +849,10 @@ BarWidget {
                 anchors.rightMargin: Style.space(8)
                 anchors.verticalCenter: parent.verticalCenter
                 visible: folderRow.modelData.kind === "added"
-                icon: "\u{F0156}"
+                icon: root.removeFolderArmed === folderRow.modelData.id ? "" : "\u{F0156}"
+                label: root.removeFolderArmed === folderRow.modelData.id ? strings.t("common.sure") : ""
+                lit: root.removeFolderArmed === folderRow.modelData.id
+                hint: strings.t("pw.remove")
                 enabledState: !root.busy
                 onClicked: root.removeFolder(folderRow.modelData.id)
               }
@@ -789,32 +871,69 @@ BarWidget {
         // Conversions, running first.
         Column {
           width: parent.width
+          spacing: Style.space(4)
           visible: root.jobs.length > 0
           Repeater {
             model: root.jobs.slice(0, 3)
-            delegate: PlainLabel {
+            delegate: Column {
               required property var modelData
               width: card.width
-              leftPadding: Style.space(8)
-              text: "\u{F04E6}  " + (modelData.running ? strings.t("convert.running").arg(modelData.name).arg(Commons.I18n.formatNumber(Math.floor(modelData.pct)))
-                : strings.t("convert.waiting").arg(modelData.name))
-              color: modelData.running ? root.cardText : root.cardDim
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.bodySmall
+              spacing: Style.space(3)
+              PlainLabel {
+                width: parent.width
+                leftPadding: Style.space(8)
+                text: "\u{F04E6}  " + (modelData.running ? strings.t("convert.running").arg(modelData.name).arg(Commons.I18n.formatNumber(Math.floor(modelData.pct)))
+                  : strings.t("convert.waiting").arg(modelData.name))
+                color: modelData.running ? root.cardText : root.cardDim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+              }
+              Rectangle {
+                visible: modelData.running
+                x: Style.space(8)
+                width: parent.width - Style.space(16)
+                height: 3
+                radius: 2
+                color: Util.alpha(root.cardText, 0.14)
+                Rectangle {
+                  width: parent.width * Math.max(0.03, Math.min(1, modelData.pct / 100))
+                  height: parent.height
+                  radius: 2
+                  color: root.accent
+                }
+              }
             }
+          }
+          PlainLabel {
+            visible: root.jobs.length > 3
+            leftPadding: Style.space(8)
+            text: strings.t("convert.more").arg(Commons.I18n.formatNumber(root.jobs.length - 3))
+            color: root.cardDim
+            font.pixelSize: Style.font.bodySmall
           }
         }
       }
 
-      PlainLabel {
+      Column {
         width: parent.width
         visible: root.lastError !== ""
-        leftPadding: Style.space(8)
-        text: root.lastError
-        color: Commons.Color.urgent
-        font.pixelSize: Style.font.bodySmall
-        wrapMode: Text.Wrap
-        elide: Text.ElideNone
+        spacing: Style.space(4)
+        PlainLabel {
+          width: parent.width
+          leftPadding: Style.space(8)
+          text: root.lastError
+          color: Commons.Color.urgent
+          font.pixelSize: Style.font.bodySmall
+          wrapMode: Text.Wrap
+          elide: Text.ElideNone
+        }
+        Row {
+          anchors.right: parent.right
+          anchors.rightMargin: Style.space(8)
+          spacing: Style.space(6)
+          Btn { w: root; label: strings.t("common.logs"); onClicked: root.openLogs() }
+          Btn { w: root; label: strings.t("common.dismiss"); onClicked: root.lastError = "" }
+        }
       }
     }
     }
